@@ -467,7 +467,7 @@ When calling a tool:
 | Tool | Description |
 |------|-------------|
 | `search_drive_files` | Search files with query syntax |
-| `get_drive_file_content` | Read file content (supports Office formats) |
+| `get_drive_file_content` | Read file content (supports Office formats); a file with no text (PDF, image) comes back as an MCP resource block |
 | `list_drive_items` | List folder contents |
 | `create_drive_file` | Create new files or fetch content from public URLs |
 
@@ -563,6 +563,7 @@ When calling a tool:
 |------|-------------|
 | `list_spaces` | List chat spaces/rooms |
 | `get_messages` | Retrieve space messages |
+| `get_chat_attachment` | Download a message attachment as an MCP resource block |
 | `send_message` | Send messages to spaces |
 | `search_messages` | Search across chat history |
 
