@@ -7,9 +7,11 @@ import logging
 import asyncio
 import re
 import tempfile
-from typing import Optional, Dict, Any, Literal
+from typing import Optional, Dict, Any, Literal, Union
+from urllib.parse import quote
 
 from googleapiclient.http import MediaIoBaseUpload
+from fastmcp.tools.tool import ToolResult
 import io
 
 from pydantic import Field
@@ -17,9 +19,10 @@ from pydantic import Field
 from auth.service_decorator import require_google_service
 from core.utils import (
     TRANSFER_CHUNK_BYTES,
+    blob_resource,
     fetch_url_to_file,
     handle_http_errors,
-    read_drive_file_text,
+    read_drive_file,
     release_memory,
 )
 from core.response import success_response
@@ -188,7 +191,7 @@ async def get_drive_file_content(
     service,
     user_google_email: str = Field(..., description="The user's Google email address."),
     file_id: str = Field(..., description="The Google Drive file ID. Use the FULL ID exactly from search_drive_files, list_drive_items, or create_drive_file - do NOT truncate or modify it."),
-) -> str:
+) -> Union[str, ToolResult]:
     """
     **ONLY use when the user explicitly mentions reading from Google Drive/Workspace.**
     DO NOT use for generic file reading requests.
@@ -198,10 +201,14 @@ async def get_drive_file_content(
     • Native Google Docs, Sheets, Slides → exported as text / CSV.
     • Office files (.docx, .xlsx, .pptx) → unzipped & parsed with std-lib to
       extract readable text.
-    • Any other file → downloaded; tries UTF-8 decode, else notes binary.
+    • Any other file → downloaded; tries UTF-8 decode.
+    • A file with no text (PDF, image, other binary) → returned as the file itself,
+      an MCP resource block with the bytes (base64 blob), its mimeType, and a uri
+      that ends with the file name.
 
     Returns:
-        str: The file content as plain text with metadata header.
+        str: The file content as plain text with metadata header, or
+        ToolResult: one MCP resource block with the file bytes, for a file with no text.
     """
     logger.info(f"[get_drive_file_content] Invoked. File ID: '{file_id}'")
 
@@ -223,8 +230,9 @@ async def get_drive_file_content(
         if export_mime_type
         else service.files().get_media(fileId=file_id)
     )
-    size = file_metadata.get("size")
-    body_text = await read_drive_file_text(request_obj, mime_type, int(size) if size else None)
+    content = await read_drive_file(request_obj, mime_type)
+    if isinstance(content, bytes):
+        return blob_resource(f"gdrive://{quote(file_id, safe='')}", file_name, mime_type, content)
 
     return success_response({
         "file": {
@@ -233,7 +241,7 @@ async def get_drive_file_content(
             "type": mime_type,
             "link": file_metadata.get("webViewLink"),
         },
-        "content": body_text,
+        "content": content,
     })
 
 

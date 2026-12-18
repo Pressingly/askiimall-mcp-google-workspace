@@ -61,6 +61,7 @@ Paste this into the `tool_filter` field on the MCPO service record (`mcpo_servic
     "get_space",
     "get_messages",
     "get_message",
+    "get_chat_attachment",
     "send_message",
     "update_message",
     "delete_message",

@@ -11,14 +11,18 @@ import zipfile
 import xml.etree.ElementTree as ET
 import ssl
 import asyncio
+import base64
 import functools
 
 from typing import IO, Callable, List, Optional, Union
+from urllib.parse import quote
 
 import httpx
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 from mcp.server.fastmcp.exceptions import ToolError
+from fastmcp.tools.tool import ToolResult
+from mcp.types import BlobResourceContents, EmbeddedResource
 from .api_enablement import get_api_enablement_message
 from auth.google_auth import GoogleAuthenticationError
 
@@ -27,6 +31,9 @@ logger = logging.getLogger(__name__)
 # Downloads are streamed to a temp file (deleted on close) instead of RAM, so the
 # ceiling is bounded by the container's ephemeral storage, not its memory limit.
 MAX_DOWNLOAD_BYTES = int(os.getenv("WORKSPACE_MCP_MAX_DOWNLOAD_MB", "500")) * 1024 * 1024
+# A file returned as a resource block is held in memory several times (bytes, base64,
+# JSON), so it gets a lower ceiling than a download that is only read for its text.
+MAX_RESOURCE_BYTES = int(os.getenv("WORKSPACE_MCP_MAX_RESOURCE_MB", "50")) * 1024 * 1024
 # googleapiclient defaults to 100MB chunks, i.e. 100MB held in memory per next_chunk().
 TRANSFER_CHUNK_BYTES = 4 * 1024 * 1024
 
@@ -143,6 +150,67 @@ async def read_drive_file_text(request_obj, mime_type: str, size_hint: Optional[
             return text if text is not None else binary_note.format(mime=mime_type, size=size)
     finally:
         release_memory()
+
+
+async def read_drive_file(request_obj, mime_type: str) -> Union[str, bytes]:
+    """Download a Drive file and return its readable text, or its bytes if it has no text.
+
+    Text is found as in read_drive_file_text. Images, video and audio are not
+    decoded. Bytes are returned only up to MAX_RESOURCE_BYTES.
+    """
+    is_media = mime_type.startswith(BINARY_MIME_PREFIXES)
+    try:
+        with tempfile.TemporaryFile() as fh:
+            size = await download_drive_media(
+                request_obj, fh, MAX_RESOURCE_BYTES if is_media else MAX_DOWNLOAD_BYTES
+            )
+            if not is_media:
+                if mime_type in OFFICE_MIME_TYPES:
+                    fh.seek(0)
+                    office_text = await asyncio.to_thread(extract_office_xml_text, fh, mime_type)
+                    if office_text:
+                        return office_text
+                fh.seek(0)
+                text = _decode_utf8_stream(fh)
+                if text is not None:
+                    return text
+            if size > MAX_RESOURCE_BYTES:
+                raise FileTooLargeError(size, MAX_RESOURCE_BYTES)
+            fh.seek(0)
+            return fh.read()
+    finally:
+        release_memory()
+
+
+async def download_media_bytes(request_obj) -> bytes:
+    """Download a media request (Drive, Chat) and return its bytes, up to MAX_RESOURCE_BYTES."""
+    try:
+        with tempfile.TemporaryFile() as fh:
+            await download_drive_media(request_obj, fh, MAX_RESOURCE_BYTES)
+            fh.seek(0)
+            return fh.read()
+    finally:
+        release_memory()
+
+
+def blob_resource(uri_base: str, file_name: str, mime_type: Optional[str], data: bytes) -> ToolResult:
+    """Make a tool result that is one MCP resource block holding a file.
+
+    The last segment of the uri is the percent-encoded file name, so a client
+    can save the block under the file's own name. The result has no
+    structuredContent: FastMCP would otherwise copy the block, blob included,
+    into it.
+    """
+    return ToolResult(content=[
+        EmbeddedResource(
+            type="resource",
+            resource=BlobResourceContents(
+                uri=f"{uri_base}/{quote(file_name, safe='')}",
+                mimeType=mime_type or "application/octet-stream",
+                blob=base64.b64encode(data).decode("ascii"),
+            ),
+        )
+    ])
 
 
 def _stream_xml(source: IO[bytes], consume: Callable[[ET.Element], bool]) -> None:

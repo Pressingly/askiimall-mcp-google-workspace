@@ -6,14 +6,16 @@ This module provides MCP tools for interacting with Google Chat API.
 import logging
 import asyncio
 from typing import Optional, Dict, Any, List
+from urllib.parse import quote
 
 from pydantic import Field
 from googleapiclient.errors import HttpError
+from fastmcp.tools.tool import ToolResult
 
 from auth.service_decorator import require_google_service, require_multiple_services
 from core.server import server
 from core.tool_annotations import DESTRUCTIVE_WRITE, READ_ONLY
-from core.utils import handle_http_errors
+from core.utils import blob_resource, download_media_bytes, handle_http_errors
 from core.response import success_response
 
 logger = logging.getLogger(__name__)
@@ -313,6 +315,53 @@ async def get_message(
         sender_name_map[sender_obj["name"]] = resolved
 
     return success_response(_map_chat_message(message, compact=False, sender_name_map=sender_name_map))
+
+
+@server.tool(annotations=READ_ONLY)
+@handle_http_errors("get_chat_attachment", service_type="chat", is_read_only=True)
+@require_google_service("chat", "chat_read")
+async def get_chat_attachment(
+    service,
+    user_google_email: str = Field(..., description="The user's Google email address."),
+    attachment_name: str = Field(..., description="The full resource name of the attachment (e.g. 'spaces/AAAA1234/messages/msg1/attachments/att1'). Use the FULL 'name' exactly from the attachments of get_message - do NOT truncate or modify it."),
+) -> ToolResult:
+    """
+    Downloads a file attached to a Google Chat message.
+
+    Returns:
+        ToolResult: the file as one MCP resource block, with the bytes (base64 blob),
+        its mimeType, and a uri that ends with the file name.
+        An attachment that is a Google Drive file is not downloaded here: the error
+        gives its Drive file ID, to read with get_drive_file_content.
+    """
+    logger.info(f"[get_chat_attachment] Attachment: '{attachment_name}' for user '{user_google_email}'")
+
+    # attachments.get needs app authentication (chat.bot), so read the attachment from its message.
+    message_name = attachment_name.split("/attachments/", 1)[0]
+    message = await asyncio.to_thread(
+        service.spaces().messages().get(name=message_name).execute
+    )
+    attachment = next(
+        (a for a in message.get("attachment", []) if a.get("name") == attachment_name), None
+    )
+    if attachment is None:
+        raise ValueError(f"Attachment '{attachment_name}' not found in message '{message_name}'.")
+
+    resource_name = attachment.get("attachmentDataRef", {}).get("resourceName")
+    if not resource_name:
+        drive_file_id = attachment.get("driveDataRef", {}).get("driveFileId")
+        if drive_file_id:
+            raise ValueError(
+                f"Attachment '{attachment_name}' is a Google Drive file. "
+                f"Read it with get_drive_file_content(file_id='{drive_file_id}')."
+            )
+        raise ValueError(f"Attachment '{attachment_name}' has no data to download.")
+
+    data = await download_media_bytes(service.media().download_media(resourceName=resource_name))
+    file_name = attachment.get("contentName") or attachment_name.rsplit("/", 1)[-1]
+    return blob_resource(
+        f"gchat://{quote(attachment_name, safe='/')}", file_name, attachment.get("contentType"), data
+    )
 
 
 @server.tool(annotations=DESTRUCTIVE_WRITE)

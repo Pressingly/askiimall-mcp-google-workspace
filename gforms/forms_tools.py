@@ -311,11 +311,14 @@ async def update_form_info(
     info: Dict[str, Any] = {}
     masks = []
     if title is not None:
-        info["title"] = title; masks.append("title")
+        info["title"] = title
+        masks.append("title")
     if description is not None:
-        info["description"] = description; masks.append("description")
+        info["description"] = description
+        masks.append("description")
     if document_title is not None:
-        info["documentTitle"] = document_title; masks.append("documentTitle")
+        info["documentTitle"] = document_title
+        masks.append("documentTitle")
     if not masks:
         raise ValueError("Provide at least one of title, description, document_title.")
 
@@ -346,12 +349,15 @@ async def update_question(
     item: Dict[str, Any] = {}
     masks = []
     if title is not None:
-        item["title"] = title; masks.append("title")
+        item["title"] = title
+        masks.append("title")
     if description is not None:
-        item["description"] = description; masks.append("description")
+        item["description"] = description
+        masks.append("description")
     question: Dict[str, Any] = {}
     if required is not None:
-        question["required"] = required; masks.append("questionItem.question.required")
+        question["required"] = required
+        masks.append("questionItem.question.required")
     if options is not None:
         question["choiceQuestion"] = {"options": [{"value": o} for o in options]}
         masks.append("questionItem.question.choiceQuestion.options")
